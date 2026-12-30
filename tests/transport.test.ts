@@ -48,8 +48,8 @@ describe('Production server transport (JSON fallback, no DB)', () => {
     process.env['PORT'] = String(port);
     process.env['LOCAL_AUTH_SECRET'] = 'test-secret';
     process.env['ALLOW_LOCAL_STORE_IN_PRODUCTION'] = 'true';
-    delete process.env['SQL_HOST'];
-    delete process.env['DATABASE_URL'];
+    process.env['SQL_HOST'] = '';
+    process.env['DATABASE_URL'] = '';
     const tsxCli = path.resolve(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
     proc = spawn(process.execPath, [tsxCli, 'server.ts'], {
       cwd: ROOT,
