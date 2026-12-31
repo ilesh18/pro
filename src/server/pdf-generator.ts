@@ -20,6 +20,7 @@ export interface PdfGenerationPayload {
   attachments: Array<{ fileName: string; category: string; mimeType: string; sizeBytes: number }>;
   requiredSkills: string[];
   preferredTechStack: string[];
+  conversation?: Array<{ role: string; content: string; category?: string }>;
 }
 
 const COLORS = {
@@ -90,8 +91,13 @@ export async function generateProjectRequirementPdf(payload: PdfGenerationPayloa
       doc.y = lineY + 12;
     };
 
-    const drawFieldRow = (label: string, value: string | undefined | null) => {
-      const displayVal = value && value.trim() ? value.trim() : 'Not specified — open to recommendation';
+    const drawFieldRow = (label: string, value: unknown) => {
+      let str = '';
+      if (typeof value === 'string') str = value.trim();
+      else if (Array.isArray(value)) str = value.map(String).filter(Boolean).join(', ').trim();
+      else if (typeof value === 'number' || typeof value === 'boolean') str = String(value);
+      else if (value && typeof value === 'object') str = JSON.stringify(value);
+      const displayVal = str || 'Not specified — open to recommendation';
       ensureSpace(34);
       const startY = doc.y;
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(COLORS.muted).text(label, left, startY, {
@@ -359,6 +365,15 @@ export async function generateProjectRequirementPdf(payload: PdfGenerationPayloa
     }
     if (payload.brief.recommendations && payload.brief.recommendations.length > 0) {
       drawBulletList('Consultant Recommendations', payload.brief.recommendations);
+    }
+
+    // ===== SECTION 09 =====
+    if (payload.conversation && payload.conversation.length > 0) {
+      drawSectionHeading('09', 'AI Discovery Interview Transcript');
+      for (const entry of payload.conversation) {
+        const speaker = entry.role === 'user' ? 'CUSTOMER' : `AI CONSULTANT${entry.category ? ` (${entry.category})` : ''}`;
+        drawFieldRow(speaker, entry.content);
+      }
     }
 
     // Add running header & page numbering on all pages except cover

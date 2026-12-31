@@ -983,6 +983,21 @@ export const AiConsultantStudio: React.FC<AiConsultantStudioProps> = ({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#101D35] bg-white border border-[#E2E8F0] hover:border-[#315EAB] rounded-lg cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-[#315EAB]" />
+                          {attachments.some((a) => a.mimeType === 'application/pdf')
+                            ? 'Upload Another PDF'
+                            : 'Upload PDF'}
+                          <input
+                            type="file"
+                            accept="application/pdf"
+                            className="hidden"
+                            onChange={(e) => {
+                              setUploadCategory('document');
+                              handleUploadAttachment(e);
+                            }}
+                          />
+                        </label>
                         <button
                           type="button"
                           onClick={handlePreviewTxt}

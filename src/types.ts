@@ -218,6 +218,7 @@ export interface FeedProject {
   isSaved: boolean;
   applicationStatus: string | null;
   latestPdfId: number | null;
+  uploadedPdf?: { id: number; fileName: string; sizeBytes: number } | null;
 }
 
 export interface ProjectAttachment {

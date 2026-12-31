@@ -367,7 +367,7 @@ projectsRouter.get('/projects/:id', optionalAuth, async (req: AuthRequest, res) 
                 updatedAt: requirements.updatedAt,
               }
             : null,
-        attachments: isOwner || isAdmin ? attachments : attachments.filter((a) => a.category !== 'document'),
+        attachments,
         pdfs,
         customer: {
           displayName: contactUnlocked
@@ -516,7 +516,7 @@ projectsRouter.get('/projects/:id', optionalAuth, async (req: AuthRequest, res) 
               updatedAt: requirements.updatedAt,
             }
           : null,
-      attachments: isOwner || isAdmin ? attachments : attachments.filter((a) => a.category !== 'document'),
+      attachments,
       pdfs,
       customer: {
         displayName: contactUnlocked
@@ -1270,6 +1270,87 @@ projectsRouter.post('/projects/:id/attachments', requireAuth, async (req: AuthRe
   }
 });
 
+projectsRouter.get('/projects/:id/attachments/:attachmentId/download', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const projectId = Number(req.params['id']);
+    const attachmentId = Number(req.params['attachmentId']);
+    if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(attachmentId) || attachmentId <= 0) {
+      res.status(400).json({ error: 'Invalid attachment ID.' });
+      return;
+    }
+
+    if (!isPostgresConfigured()) {
+      const project = getLocalProject(projectId);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const viewer = req.dbUser;
+      const isOwner = viewer?.id === project.customerUserId;
+      const isAdmin = viewer ? viewer.role === 'admin' || isAdminEmail(viewer.email) : false;
+      if (!isOwner && !isAdmin && (project.status !== 'published' || project.visibility === 'private')) {
+        res.status(403).json({ error: 'You do not have permission to access this file.' });
+        return;
+      }
+      const att = listLocalAttachments(projectId).find((a) => a.id === attachmentId);
+      if (!att) {
+        res.status(404).json({ error: 'Attachment not found.' });
+        return;
+      }
+      const base64 = att.dataUrl.split(',')[1] ?? '';
+      const buffer = Buffer.from(base64, 'base64');
+      const inline = req.query['inline'] === '1';
+      res.setHeader('Content-Type', att.mimeType || 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `${inline ? 'inline' : 'attachment'}; filename="${att.fileName.replace(/["\r\n]/g, '')}"`,
+      );
+      res.setHeader('Content-Length', buffer.length);
+      res.send(buffer);
+      return;
+    }
+
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const viewer = req.dbUser;
+    const isOwner = viewer?.id === project.customerUserId;
+    const isAdmin = viewer ? viewer.role === 'admin' || isAdminEmail(viewer.email) : false;
+    if (!isOwner && !isAdmin && (project.status !== 'published' || project.visibility === 'private')) {
+      res.status(403).json({ error: 'You do not have permission to access this file.' });
+      return;
+    }
+    const [att] = await db
+      .select()
+      .from(projectAttachments)
+      .where(and(eq(projectAttachments.id, attachmentId), eq(projectAttachments.projectId, projectId)))
+      .limit(1);
+    if (!att) {
+      res.status(404).json({ error: 'Attachment not found.' });
+      return;
+    }
+    const base64 = att.dataUrl.split(',')[1] ?? '';
+    const buffer = Buffer.from(base64, 'base64');
+    const inline = req.query['inline'] === '1';
+    res.setHeader('Content-Type', att.mimeType || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `${inline ? 'inline' : 'attachment'}; filename="${att.fileName.replace(/["\r\n]/g, '')}"`,
+    );
+    res.setHeader('Content-Length', buffer.length);
+    res.send(buffer);
+  } catch (error) {
+    console.error('GET attachment download failed:', error);
+    res.status(500).json({ error: 'Unable to download attachment.' });
+  }
+});
+
 projectsRouter.delete('/projects/:id/attachments/:attachmentId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const projectId = Number(req.params['id']);
@@ -1543,6 +1624,226 @@ projectsRouter.get('/pdfs/:pdfId/download', optionalAuth, async (req: AuthReques
   }
 });
 
+// Helper: generate & store a complete PRD PDF containing all entered details & Q&A
+async function generateAndStoreFullProjectPdf(projectId: number): Promise<{
+  id: number;
+  fileName: string;
+  buffer: Buffer;
+} | null> {
+  if (!isPostgresConfigured()) {
+    const project = getLocalProject(projectId);
+    if (!project) return null;
+    const reqRow = getLocalRequirements(projectId);
+    const attachments = listLocalAttachments(projectId).map((a) => ({
+      fileName: a.fileName,
+      category: a.category,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+    }));
+    const custProfile = getLocalCustomerProfile(project.customerUserId);
+    const ownerUser = getLocalUserById(project.customerUserId);
+    const existingPdfs = listLocalPdfs(projectId);
+    const nextVersion = (existingPdfs[0]?.version ?? 0) + 1;
+    const { buffer, fileName } = await generateProjectRequirementPdf({
+      projectId,
+      version: nextVersion,
+      projectTitle: project.title,
+      websiteType: project.websiteType,
+      businessCategory: project.businessCategory,
+      budgetLabel: project.budgetLabel,
+      deliveryTimeline: project.deliveryTimeline,
+      urgency: project.urgency,
+      customerName: custProfile?.fullName || ownerUser?.displayName || 'Customer',
+      customerCompany: custProfile?.companyName || '',
+      customerEmail: ownerUser?.email || '',
+      customerPhone: custProfile?.phone || '',
+      customerLocation: custProfile?.location || '',
+      includeCustomerContact: true,
+      brief: reqRow?.data ?? {},
+      attachments,
+      requiredSkills: project.requiredSkills,
+      preferredTechStack: project.preferredTechStack,
+      conversation: reqRow?.aiConversation ?? [],
+    });
+    const saved = addLocalPdf({
+      projectId,
+      version: nextVersion,
+      fileName,
+      title: `PROJECT REQUIREMENT DOCUMENT — ${project.title}`,
+      summaryNote: 'Auto-generated upon publish with all entered customer requirements',
+      pdfBase64: buffer.toString('base64'),
+      sizeBytes: buffer.length,
+    });
+    return { id: saved.id, fileName: saved.fileName, buffer };
+  }
+
+  const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
+  if (!project) return null;
+  const [reqRow] = await db
+    .select()
+    .from(projectRequirements)
+    .where(eq(projectRequirements.projectId, projectId))
+    .limit(1);
+  const attachments = await db
+    .select({
+      fileName: projectAttachments.fileName,
+      category: projectAttachments.category,
+      mimeType: projectAttachments.mimeType,
+      sizeBytes: projectAttachments.sizeBytes,
+    })
+    .from(projectAttachments)
+    .where(eq(projectAttachments.projectId, projectId));
+  const [custProfile] = await db
+    .select()
+    .from(customerProfiles)
+    .where(eq(customerProfiles.userId, project.customerUserId))
+    .limit(1);
+  const [ownerUser] = await db
+    .select({ email: users.email, displayName: users.displayName })
+    .from(users)
+    .where(eq(users.id, project.customerUserId))
+    .limit(1);
+  const existingPdfs = await db
+    .select({ version: generatedPdfs.version })
+    .from(generatedPdfs)
+    .where(eq(generatedPdfs.projectId, projectId))
+    .orderBy(desc(generatedPdfs.version))
+    .limit(1);
+  const nextVersion = (existingPdfs[0]?.version ?? 0) + 1;
+
+  const { buffer, fileName } = await generateProjectRequirementPdf({
+    projectId,
+    version: nextVersion,
+    projectTitle: project.title,
+    websiteType: project.websiteType,
+    businessCategory: project.businessCategory,
+    budgetLabel: project.budgetLabel,
+    deliveryTimeline: project.deliveryTimeline,
+    urgency: project.urgency,
+    customerName: custProfile?.fullName || ownerUser?.displayName || 'Customer',
+    customerCompany: custProfile?.companyName || '',
+    customerEmail: ownerUser?.email || '',
+    customerPhone: custProfile?.phone || '',
+    customerLocation: custProfile?.location || '',
+    includeCustomerContact: true,
+    brief: reqRow?.data ?? {},
+    attachments,
+    requiredSkills: project.requiredSkills,
+    preferredTechStack: project.preferredTechStack,
+    conversation: reqRow?.aiConversation ?? [],
+  });
+
+  const [saved] = await db
+    .insert(generatedPdfs)
+    .values({
+      projectId,
+      version: nextVersion,
+      fileName,
+      title: `PROJECT REQUIREMENT DOCUMENT — ${project.title}`,
+      summaryNote: 'Auto-generated upon publish with all entered customer requirements',
+      pdfBase64: buffer.toString('base64'),
+      sizeBytes: buffer.length,
+    })
+    .returning({ id: generatedPdfs.id, fileName: generatedPdfs.fileName });
+
+  return { id: saved.id, fileName: saved.fileName, buffer };
+}
+
+// Get or auto-generate the latest PDF for any project (available for all feed projects)
+projectsRouter.get('/projects/:id/pdf', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const projectId = Number(req.params['id']);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
+    const inline = req.query['inline'] === '1';
+
+    if (!isPostgresConfigured()) {
+      const project = getLocalProject(projectId);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const viewer = req.dbUser;
+      const isOwner = viewer?.id === project.customerUserId;
+      const isAdmin = viewer ? viewer.role === 'admin' || isAdminEmail(viewer.email) : false;
+      if (!isOwner && !isAdmin && (project.status !== 'published' || project.visibility === 'private')) {
+        res.status(403).json({ error: 'You do not have permission to access this PDF.' });
+        return;
+      }
+      const existingMeta = listLocalPdfs(projectId)[0];
+      const existingFull = existingMeta ? getLocalPdfById(existingMeta.id) : null;
+      let buffer: Buffer;
+      let fileName: string;
+      if (existingFull) {
+        buffer = Buffer.from(existingFull.pdfBase64, 'base64');
+        fileName = existingFull.fileName;
+      } else {
+        const generated = await generateAndStoreFullProjectPdf(projectId);
+        if (!generated) {
+          res.status(404).json({ error: 'Unable to generate PDF.' });
+          return;
+        }
+        buffer = generated.buffer;
+        fileName = generated.fileName;
+      }
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/["\r\n]/g, '')}"`,
+      );
+      res.setHeader('Content-Length', buffer.length);
+      res.send(buffer);
+      return;
+    }
+
+    const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const viewer = req.dbUser;
+    const isOwner = viewer?.id === project.customerUserId;
+    const isAdmin = viewer ? viewer.role === 'admin' || isAdminEmail(viewer.email) : false;
+    if (!isOwner && !isAdmin && (project.status !== 'published' || project.visibility === 'private')) {
+      res.status(403).json({ error: 'You do not have permission to access this PDF.' });
+      return;
+    }
+    const [existing] = await db
+      .select()
+      .from(generatedPdfs)
+      .where(eq(generatedPdfs.projectId, projectId))
+      .orderBy(desc(generatedPdfs.version))
+      .limit(1);
+    let buffer: Buffer;
+    let fileName: string;
+    if (existing) {
+      buffer = Buffer.from(existing.pdfBase64, 'base64');
+      fileName = existing.fileName;
+    } else {
+      const generated = await generateAndStoreFullProjectPdf(projectId);
+      if (!generated) {
+        res.status(404).json({ error: 'Unable to generate PDF.' });
+        return;
+      }
+      buffer = generated.buffer;
+      fileName = generated.fileName;
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/["\r\n]/g, '')}"`,
+    );
+    res.setHeader('Content-Length', buffer.length);
+    res.send(buffer);
+  } catch (error) {
+    console.error('GET /api/projects/:id/pdf failed:', error);
+    res.status(500).json({ error: 'Unable to generate or load PDF.' });
+  }
+});
+
 // Publish or update project visibility
 projectsRouter.post('/projects/:id/publish', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -1571,17 +1872,25 @@ projectsRouter.post('/projects/:id/publish', requireAuth, async (req: AuthReques
             ? new Date().toISOString()
             : existing.publishedAt,
       });
+      let generatedPdf = null;
+      if (parsed.data.status === 'published') {
+        try {
+          generatedPdf = await generateAndStoreFullProjectPdf(projectId);
+        } catch (pdfErr) {
+          console.error('Auto PDF generation on publish failed:', pdfErr);
+        }
+      }
       if (updated && parsed.data.status === 'published' && existing.status !== 'published') {
         const notif = addLocalNotification({
           userId: req.dbUser!.id,
           type: 'project_published',
           title: 'Project published to marketplace',
-          body: `"${updated.title}" is now visible to matched freelancers.`,
+          body: `"${updated.title}" and its PDF requirement document are now live in the freelancer feed.`,
           linkPath: `/customer`,
         });
         emitToUser(req.dbUser!.id, 'notification:created', notif);
       }
-      res.json({ project: updated });
+      res.json({ project: updated, pdf: generatedPdf ? { id: generatedPdf.id, fileName: generatedPdf.fileName } : null });
       return;
     }
 
@@ -1609,6 +1918,15 @@ projectsRouter.post('/projects/:id/publish', requireAuth, async (req: AuthReques
       .where(eq(projects.id, projectId))
       .returning();
 
+    let generatedPdf = null;
+    if (parsed.data.status === 'published') {
+      try {
+        generatedPdf = await generateAndStoreFullProjectPdf(projectId);
+      } catch (pdfErr) {
+        console.error('Auto PDF generation on publish failed:', pdfErr);
+      }
+    }
+
     if (parsed.data.status === 'published' && existing.status !== 'published') {
       const [notif] = await db
         .insert(notifications)
@@ -1616,14 +1934,14 @@ projectsRouter.post('/projects/:id/publish', requireAuth, async (req: AuthReques
           userId: req.dbUser!.id,
           type: 'project_published',
           title: 'Project published to marketplace',
-          body: `"${updated.title}" is now visible to matched freelancers.`,
+          body: `"${updated.title}" and its PDF requirement document are now live in the freelancer feed.`,
           linkPath: `/customer`,
         })
         .returning();
       emitToUser(req.dbUser!.id, 'notification:created', notif);
     }
 
-    res.json({ project: updated });
+    res.json({ project: updated, pdf: generatedPdf ? { id: generatedPdf.id, fileName: generatedPdf.fileName } : null });
   } catch (error) {
     console.error('POST /api/projects/:id/publish failed:', error);
     res.status(500).json({ error: 'Unable to update project status.' });
@@ -1701,6 +2019,9 @@ projectsRouter.get('/feed', requireAuth, requireRole(['freelancer', 'admin']), a
         const ownerUser = getLocalUserById(project.customerUserId);
         const appRow = getLocalApplicationForUser(project.id, user.id);
         const pdfs = listLocalPdfs(project.id);
+        const uploadedPdfAtt = listLocalAttachments(project.id).find(
+          (a) => a.mimeType === 'application/pdf',
+        );
         const reqs = getLocalRequirements(project.id);
         return {
           id: project.id,
@@ -1736,6 +2057,13 @@ projectsRouter.get('/feed', requireAuth, requireRole(['freelancer', 'admin']), a
           isSaved: savedSet.has(project.id),
           applicationStatus: appRow?.status ?? null,
           latestPdfId: pdfs[0]?.id ?? null,
+          uploadedPdf: uploadedPdfAtt
+            ? {
+                id: uploadedPdfAtt.id,
+                fileName: uploadedPdfAtt.fileName,
+                sizeBytes: uploadedPdfAtt.sizeBytes,
+              }
+            : null,
           recentRank: recentOrder.get(project.id) ?? 999999,
         };
       });
@@ -1866,6 +2194,36 @@ projectsRouter.get('/feed', requireAuth, requireRole(['freelancer', 'admin']), a
         : [];
     const pdfMap = new Map(pdfCounts.map((c) => [c.projectId, c.latestPdfId]));
 
+    const uploadedPdfRows =
+      rows.length > 0
+        ? await db
+            .select({
+              id: projectAttachments.id,
+              projectId: projectAttachments.projectId,
+              fileName: projectAttachments.fileName,
+              sizeBytes: projectAttachments.sizeBytes,
+              createdAt: projectAttachments.createdAt,
+            })
+            .from(projectAttachments)
+            .where(
+              and(
+                inArray(projectAttachments.projectId, rows.map((p) => p.id)),
+                eq(projectAttachments.mimeType, 'application/pdf'),
+              ),
+            )
+            .orderBy(desc(projectAttachments.createdAt))
+        : [];
+    const uploadedPdfMap = new Map<number, { id: number; fileName: string; sizeBytes: number }>();
+    for (const u of uploadedPdfRows) {
+      if (!uploadedPdfMap.has(u.projectId)) {
+        uploadedPdfMap.set(u.projectId, {
+          id: u.id,
+          fileName: u.fileName,
+          sizeBytes: u.sizeBytes,
+        });
+      }
+    }
+
     let enriched = rows.map((project) => {
       const match = fProfile
         ? calculateProjectMatch(project, fProfile)
@@ -1919,6 +2277,7 @@ projectsRouter.get('/feed', requireAuth, requireRole(['freelancer', 'admin']), a
         isSaved: savedSet.has(project.id),
         applicationStatus: appMap.get(project.id) ?? null,
         latestPdfId: pdfMap.get(project.id) ?? null,
+        uploadedPdf: uploadedPdfMap.get(project.id) ?? null,
         recentRank: recentOrder.get(project.id) ?? 999999,
       };
     });

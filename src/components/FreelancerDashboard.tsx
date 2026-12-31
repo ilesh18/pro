@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   FileCode2,
+  FileText,
   Flag,
   LogOut,
   Mail,
@@ -28,7 +29,12 @@ import { authFetch } from '../lib/firebase.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { MessagingCenter } from './MessagingCenter.tsx';
 import { SmartImage } from './ui/SmartImage.tsx';
-import type { FeedProject, GeneratedPdfMeta, ProjectBriefData } from '../types.ts';
+import type {
+  FeedProject,
+  GeneratedPdfMeta,
+  ProjectAttachment,
+  ProjectBriefData,
+} from '../types.ts';
 
 type FreelancerSection = 'feed' | 'applications' | 'portfolio' | 'messages' | 'notifications' | 'profile';
 type FeedTab = 'discover' | 'recommended' | 'saved' | 'recent';
@@ -36,6 +42,7 @@ type FeedTab = 'discover' | 'recommended' | 'saved' | 'recent';
 interface ProjectDetailPayload {
   project: FeedProject & { interviewComplete: boolean };
   requirements: { data: ProjectBriefData } | null;
+  attachments?: ProjectAttachment[];
   pdfs: GeneratedPdfMeta[];
   customer: {
     displayName: string;
@@ -158,6 +165,7 @@ export const FreelancerDashboard: React.FC = () => {
     content: string;
   } | null>(null);
   const [copiedTxt, setCopiedTxt] = useState(false);
+  const [previewPdf, setPreviewPdf] = useState<{ url: string; fileName: string } | null>(null);
 
   useEffect(() => {
     if (!freelancerProfile) return;
@@ -312,6 +320,109 @@ export const FreelancerDashboard: React.FC = () => {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const handlePreviewProjectPdf = async (project: FeedProject) => {
+    setError(null);
+    try {
+      const endpoint = project.uploadedPdf
+        ? `/api/projects/${project.id}/attachments/${project.uploadedPdf.id}/download?inline=1`
+        : project.latestPdfId
+          ? `/api/pdfs/${project.latestPdfId}/download?inline=1`
+          : `/api/projects/${project.id}/pdf?inline=1`;
+      const fileName =
+        project.uploadedPdf?.fileName || `${project.title || 'project'}-requirements.pdf`;
+      const res = await authFetch(endpoint);
+      if (!res.ok) throw new Error('Unable to preview PDF.');
+      const blob = await res.blob();
+      if (previewPdf?.url) URL.revokeObjectURL(previewPdf.url);
+      setPreviewPdf({ url: URL.createObjectURL(blob), fileName });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to preview PDF.');
+    }
+  };
+
+  const handleDownloadProjectPdf = async (project: FeedProject) => {
+    setError(null);
+    try {
+      const endpoint = project.uploadedPdf
+        ? `/api/projects/${project.id}/attachments/${project.uploadedPdf.id}/download`
+        : project.latestPdfId
+          ? `/api/pdfs/${project.latestPdfId}/download`
+          : `/api/projects/${project.id}/pdf`;
+      const fileName =
+        project.uploadedPdf?.fileName || `${project.title || 'project'}-requirements.pdf`;
+      const res = await authFetch(endpoint);
+      if (!res.ok) throw new Error('Unable to download PDF.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to download PDF.');
+    }
+  };
+
+  const handlePreviewGeneratedPdf = async (pdfId: number, fileName: string) => {
+    setError(null);
+    try {
+      const res = await authFetch(`/api/pdfs/${pdfId}/download?inline=1`);
+      if (!res.ok) throw new Error('Unable to preview PDF.');
+      const blob = await res.blob();
+      if (previewPdf?.url) URL.revokeObjectURL(previewPdf.url);
+      setPreviewPdf({ url: URL.createObjectURL(blob), fileName });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to preview PDF.');
+    }
+  };
+
+  const handlePreviewUploadedPdf = async (
+    projectId: number,
+    attachmentId: number,
+    fileName: string,
+  ) => {
+    setError(null);
+    try {
+      const res = await authFetch(
+        `/api/projects/${projectId}/attachments/${attachmentId}/download?inline=1`,
+      );
+      if (!res.ok) throw new Error('Unable to preview uploaded PDF.');
+      const blob = await res.blob();
+      if (previewPdf?.url) URL.revokeObjectURL(previewPdf.url);
+      setPreviewPdf({ url: URL.createObjectURL(blob), fileName });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to preview uploaded PDF.');
+    }
+  };
+
+  const handleDownloadUploadedPdf = async (
+    projectId: number,
+    attachmentId: number,
+    fileName: string,
+  ) => {
+    setError(null);
+    try {
+      const res = await authFetch(
+        `/api/projects/${projectId}/attachments/${attachmentId}/download`,
+      );
+      if (!res.ok) throw new Error('Unable to download uploaded PDF.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to download uploaded PDF.');
+    }
   };
 
   const handlePreviewTxt = async (projectId: number, title: string) => {
@@ -832,6 +943,26 @@ export const FreelancerDashboard: React.FC = () => {
                               >
                                 <FileCode2 className="w-3.5 h-3.5 text-[#315EAB]" />
                                 Download .TXT
+                              </button>
+                            </div>
+
+                            {/* Requirements PDF Actions (available for every project on feed) */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewProjectPdf(project)}
+                                className="inline-flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold text-[#101D35] bg-[#F5F7FB] hover:border-[#315EAB] border border-[#E3E9F2] rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-[#315EAB]" />
+                                View PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadProjectPdf(project)}
+                                className="inline-flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-semibold text-white bg-[#315EAB] hover:bg-[#254B8C] rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Download PDF
                               </button>
                             </div>
 
@@ -1366,22 +1497,106 @@ export const FreelancerDashboard: React.FC = () => {
                   </div>
                 </div>
 
-                {detail.pdfs.length > 0 && (
-                  <div className="flex items-center justify-between p-4 rounded-xl border border-[#E3E9F2] bg-[#F5F7FB]">
+                {(detail.attachments ?? [])
+                  .filter((att) => att.mimeType === 'application/pdf')
+                  .map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-[#E3E9F2] bg-[#F5F7FB]"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileText className="w-5 h-5 text-[#315EAB] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#101D35] truncate">
+                            Customer Uploaded PDF · {att.fileName}
+                          </p>
+                          <p className="text-[11px] text-[#78869B]">
+                            {Math.max(1, Math.round(att.sizeBytes / 1024))} KB
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePreviewUploadedPdf(detail.project.id, att.id, att.fileName)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#101D35] bg-white border border-[#E3E9F2] hover:border-[#315EAB] rounded-lg cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#315EAB]" />
+                          View PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDownloadUploadedPdf(detail.project.id, att.id, att.fileName)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#315EAB] hover:bg-[#254B8C] rounded-lg cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                {detail.pdfs.length > 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-[#E3E9F2] bg-[#F5F7FB]">
                     <div>
                       <p className="text-xs font-bold text-[#101D35]">
                         Project Requirement Document (v{detail.pdfs[0].version})
                       </p>
                       <p className="text-[11px] text-[#78869B]">{detail.pdfs[0].fileName}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPdf(detail.pdfs[0].id, detail.pdfs[0].fileName)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#315EAB] rounded-lg cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download PDF
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handlePreviewGeneratedPdf(detail.pdfs[0].id, detail.pdfs[0].fileName)
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#101D35] bg-white border border-[#E3E9F2] hover:border-[#315EAB] rounded-lg cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#315EAB]" />
+                        View PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadPdf(detail.pdfs[0].id, detail.pdfs[0].fileName)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#315EAB] hover:bg-[#254B8C] rounded-lg cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download PDF
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-[#E3E9F2] bg-[#F5F7FB]">
+                    <div>
+                      <p className="text-xs font-bold text-[#101D35]">
+                        Project Requirement Document (PDF)
+                      </p>
+                      <p className="text-[11px] text-[#78869B]">
+                        Auto-compiled from all entered customer details & requirements
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePreviewProjectPdf(detail.project)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#101D35] bg-white border border-[#E3E9F2] hover:border-[#315EAB] rounded-lg cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#315EAB]" />
+                        View PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadProjectPdf(detail.project)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#315EAB] hover:bg-[#254B8C] rounded-lg cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download PDF
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1467,6 +1682,49 @@ export const FreelancerDashboard: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Inline PDF Preview Modal */}
+      {previewPdf && (
+        <div
+          className="fixed inset-0 z-[60] bg-[#101D35]/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Project PDF Preview"
+        >
+          <div className="bg-white rounded-2xl w-full max-w-4xl h-[86vh] flex flex-col overflow-hidden border border-[#E2E8F0] shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between gap-3 bg-[#FCFDFE]">
+              <p className="font-display text-sm font-bold text-[#101D35] truncate">
+                {previewPdf.fileName}
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewPdf.url}
+                  download={previewPdf.fileName}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#315EAB] hover:bg-[#254B8C] rounded-lg"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download PDF
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(previewPdf.url);
+                    setPreviewPdf(null);
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-[#101D35] border border-[#E2E8F0] rounded-lg hover:bg-[#F4F6FA] cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <iframe
+              src={previewPdf.url}
+              title="Customer Requirements PDF Preview"
+              className="flex-1 w-full"
+            />
+          </div>
+        </div>
+      )}
+
       {/* Inline TXT Preview Modal */}
       {previewTxt && (
         <div
